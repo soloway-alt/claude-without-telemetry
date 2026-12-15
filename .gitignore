@@ -1,0 +1,2 @@
+# Raw run logs contain account and session identifiers and local paths; never commit them.
+verify/logs/
