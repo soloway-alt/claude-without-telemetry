@@ -7,12 +7,12 @@ Turn off Claude Code's telemetry using documented settings only, then check the 
 
 | Tested | Version |
 |---|---|
-| Claude Code CLI (npm) | 2.1.347 |
+| Claude Code CLI (npm, native Bun AOT binary `bin/claude.exe`) | 2.1.347 |
 | Claude Code engine bundled with Claude Desktop | 2.1.345 |
 | Claude Desktop (Windows, MSIX) | 19.9903.1 (code reading only, see [limitations](#what-this-does-not-cover)) |
 | Operating system | Windows 11 Pro |
 | Account | personal claude.ai subscription |
-| Date | 2026-12-15 |
+| Date | 2026-12-15, follow-up matrix 2026-12-16 |
 
 ## Contents
 
@@ -20,6 +20,7 @@ Turn off Claude Code's telemetry using documented settings only, then check the 
 - [The safe configuration](#the-safe-configuration)
 - [Results](#results)
 - [What still leaves your machine](#what-still-leaves-your-machine)
+- [What DISABLE\_TELEMETRY does not cover](#what-disable_telemetry-does-not-cover)
 - [What you give up](#what-you-give-up)
 - [What this does not cover](#what-this-does-not-cover)
 - [Deliberately not used](#deliberately-not-used)
@@ -73,11 +74,16 @@ Merge them into what is already there; don't replace the file. Ready-made: [`con
 }
 ```
 
-| Variable | Documented effect | In our runs |
+| Variable | Documented effect | In our runs / static analysis |
 |---|---|---|
-| `DISABLE_TELEMETRY` | Opts out of usage metrics. Also turns off feature-flag fetching. | Alone, it stopped all telemetry. |
-| `DISABLE_ERROR_REPORTING` | Opts out of error reports. | No error report was sent in any run, with or without it. |
-| `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY` | Turns off the "How is Claude doing?" survey. The documentation says `DISABLE_TELEMETRY` turns it off as well. | Not observable in print mode; kept as an explicit safeguard for interactive sessions. |
+| [`DISABLE_TELEMETRY`](https://code.claude.com/docs/en/env-vars) | Opts out of usage metrics ([data usage](https://code.claude.com/docs/en/data-usage)). Also turns off feature-flag fetching. | Alone, it stopped all first-party analytics, Datadog logs, and feature-flag requests *(verified by live run and static analysis)*. |
+| [`DISABLE_ERROR_REPORTING`](https://code.claude.com/docs/en/env-vars) | Opts out of error reports ([data usage](https://code.claude.com/docs/en/data-usage)). | No error report was sent in any run, with or without it. In CLI 2.1.347, error tracking uses Datadog (`browser-intake-us5-datadoghq.com/api/v2/logs`; Sentry SDK is removed); network sending is already suppressed by `DISABLE_TELEMETRY`, while `DISABLE_ERROR_REPORTING` also disables local error logging *(static analysis)*. |
+| [`CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`](https://code.claude.com/docs/en/env-vars) | Turns off the "How is Claude doing?" survey. `DISABLE_TELEMETRY` turns off standard surveys as well. | Not observable in print mode; kept as an explicit safeguard for interactive sessions *(static analysis)*. |
+
+> **Warning on variable values** *(verified by live run and static analysis; see [environment variables](https://code.claude.com/docs/en/env-vars))*
+> - **`DISABLE_TELEMETRY=0` (or `false`) still turns telemetry OFF.** Claude Code checks whether `DISABLE_TELEMETRY` is non-empty (`Boolean`). To re-enable telemetry, unset/remove the variable — do not set it to `0` *(verified by live run `dt-zero` and static analysis)*. The same non-empty rule applies to `DISABLE_ERROR_REPORTING`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` *(static analysis)*.
+> - **`DO_NOT_TRACK` only activates on `1`, `true`, `yes`, or `on`.** `DO_NOT_TRACK=0` leaves telemetry **on** *(verified by live runs `dnt-zero` and `dnt-one`, and static analysis)*. The same truthy parser applies to `DISABLE_AUTOUPDATER` (`=0` does not disable updates) *(static analysis)*.
+> - **`CLAUDE_CODE_ENABLE_TELEMETRY=1` turns on OpenTelemetry export even when `DISABLE_TELEMETRY=1` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` is set.** Check that it is unset if you run in a shared or corporate environment *(verified by live run `safe-otel-bypass` and static analysis)*.
 
 **Windows:** also add `"CLAUDE_CODE_USE_POWERSHELL_TOOL": "1"`. Ready-made: [`config/settings.windows.json`](config/settings.windows.json). This is needed when Git Bash is installed. With feature flags off, Claude Code then uses Git Bash only and drops its PowerShell tool. This documented switch brings the PowerShell tool back.
 
@@ -106,7 +112,7 @@ Then quit Claude Desktop completely (tray icon → Quit), start it again, and op
 - Every run sent a prompt through Claude Code from a clean environment.
 - Personal settings were ignored (`--setting-sources project`), so only the configuration under test was active. The exception is the "user settings file" rows, which loaded the user `settings.json` alone (`--setting-sources user`).
 - Every run below got a valid verdict from [`verify/analyze.mjs`](verify/analyze.mjs): Claude Code exited normally, the model answered, every connection that reached the proxy was inspected, and no unknown host was contacted. In the 75-second runs, the TCP watcher also confirmed that nothing bypassed the proxy.
-- Full data and the exact commands: [`results/2026-12-15-windows.md`](results/2026-12-15-windows.md).
+- Full data and the exact commands: [`results/2026-12-15-windows.md`](results/2026-12-15-windows.md) (17 baseline runs) and [`results/2026-12-16-windows.md`](results/2026-12-16-windows.md) (9 follow-up runs testing value semantics, non-essential traffic switches, attribution header, connectors, OpenTelemetry bypass, and `WebFetch` preflight).
 
 | Run | Analytics to Anthropic | Datadog | Feature-flag request |
 |---|---|---|---|
@@ -114,6 +120,8 @@ Then quit Claude Desktop completely (tray icon → Quit), start it again, and op
 | Default, short prompt, desktop engine 2.1.345 | 199 events, 415 KB | 63 events, 115 KB | 1 |
 | Default, prompt that runs a shell command | 211 events, 435 KB | 60 events, 114 KB | 1 |
 | Default, 75-second session | 249 events, 519 KB | 77 events, 151 KB | 1 |
+| `DO_NOT_TRACK=0` (CLI 2.1.347, 2026-12-16) | 163 events, 352 KB | 38 events, 73 KB | 1 |
+| `CLAUDE_CODE_DISABLE_FEATURE_FLAGS=1` (CLI 2.1.347, 2026-12-16) | 155 events, 327 KB | **0** *(flag-gated)* | **0** |
 | **Safe**, settings file, CLI 2.1.347 | **0** | **0** | **0** |
 | **Safe**, settings file, desktop engine 2.1.345 | **0** | **0** | **0** |
 | **Safe**, environment variables only | **0** | **0** | **0** |
@@ -123,6 +131,13 @@ Then quit Claude Desktop completely (tray icon → Quit), start it again, and op
 | **Safe**, 75-second session, CLI 2.1.347 | **0** | **0** | **0** |
 | **Safe**, 75-second session, desktop engine 2.1.345 | **0** | **0** | **0** |
 | `DISABLE_TELEMETRY=1` alone | **0** | **0** | **0** |
+| `DISABLE_TELEMETRY=0` alone (2026-12-16) | **0** | **0** | **0** |
+| `DO_NOT_TRACK=1` alone (2026-12-16) | **0** | **0** | **0** |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (2026-12-16) | **0** | **0** | **0** |
+| **Safe** + `CLAUDE_CODE_ATTRIBUTION_HEADER=0` (2026-12-16) | **0** | **0** | **0** |
+| **Safe** + `ENABLE_CLAUDEAI_MCP_SERVERS=false` (2026-12-16) | **0** | **0** | **0** |
+
+*Note:* `DISABLE_TELEMETRY=0` (`dt-zero`) also performed a routine `POST platform.claude.com/v1/oauth/token` refresh, which returns `no telemetry seen` with the updated `verify/analyze.mjs`. Full details, including the OpenTelemetry bypass (`safe-otel-bypass`) and `WebFetch` preflight (`safe-webfetch`) runs, are in [`results/2026-12-16-windows.md`](results/2026-12-16-windows.md).
 
 **Proxy-independent check.** During each 75-second run we read the Windows TCP table of the Claude Code process tree (up to 8 processes: Claude Code and the shells it started) about 320 times.
 
@@ -137,17 +152,29 @@ Then quit Claude Desktop completely (tray icon → Quit), start it again, and op
 
 The safe configuration keeps Claude Code working, so the requests below remain. They are the product itself or its configuration, not telemetry.
 
-| Request | Purpose | Seen in our runs |
+| Request | Purpose | Verification |
 |---|---|---|
-| `POST api.anthropic.com/v1/messages` | The model requests: your prompts, the files and tool results Claude reads. They also carry account, device and session identifiers in their metadata, and an attribution header. This cannot be turned off. | yes |
-| `GET api.anthropic.com/v1/mcp_servers` | list of your claude.ai connectors | yes |
-| `POST mcp-proxy.anthropic.com/v1/mcp/…` | calls to your claude.ai connectors, if you use any | yes |
-| `GET api.anthropic.com/api/claude_cli/bootstrap` | client configuration | yes |
-| `GET api.anthropic.com/api/claude_code_penguin_mode` | fast-mode availability | yes |
-| `GET api.anthropic.com/api/directory/server-urls` | MCP server registry | yes |
-| `api.anthropic.com/api/oauth/organizations/…` (plugins, marketplaces, skills) | sync of plugins and skills from your claude.ai account | yes, with personal settings loaded |
-| `api.anthropic.com/api/web/domain_info` | Hostname-only safety check before each WebFetch. Stopped by `skipWebFetchPreflight: true`, but that also removes the safety check. | per documentation |
-| `registry.npmjs.org`, `downloads.claude.ai` | update checks | `registry.npmjs.org`, with personal settings loaded |
+| `POST api.anthropic.com/v1/messages` | The model requests: your prompts, the files and tool results Claude reads. They also carry account, device, and session identifiers in `metadata` (sent to Anthropic with the model request itself; cannot be turned off) and an attribution header (`x-anthropic-billing-header`, also sent to Anthropic with the model request). The attribution header **can** be removed with documented [`CLAUDE_CODE_ATTRIBUTION_HEADER=0`](https://code.claude.com/docs/en/env-vars) *(trade-off: disables Message Threads and server-side `/project` linkage)*. | verified by live run (`safe-attr0`: system prompt shrank by 192 chars, attribution line removed); `metadata` by static analysis |
+| `GET api.anthropic.com/v1/mcp_servers` | list of your `claude.ai` connectors | verified by live run |
+| `POST mcp-proxy.anthropic.com/v1/mcp/…` | calls to your `claude.ai` connectors, if you use any | verified by live run |
+| `GET api.anthropic.com/api/claude_cli/bootstrap` | client configuration | verified by live run |
+| `GET api.anthropic.com/api/claude_code_penguin_mode` | fast-mode availability | verified by live run |
+| `GET api.anthropic.com/api/directory/server-urls` | MCP server registry | verified by live run |
+| `POST platform.claude.com/v1/oauth/token` | OAuth token refresh for `claude.ai` sign-in | verified by live run (`dt-zero`) |
+| `api.anthropic.com/api/oauth/organizations/…` (plugins, marketplaces, skills) | sync of plugins and skills from your `claude.ai` account | verified by live run (with personal settings loaded) |
+| `GET api.anthropic.com/api/web/domain_info` | Hostname-only safety check before each `WebFetch`. Stopped by [`skipWebFetchPreflight: true`](https://code.claude.com/docs/en/settings-reference), which also removes the safety check (not recommended). | verified by live run (`safe-webfetch`) and static analysis |
+| `registry.npmjs.org`, `downloads.claude.ai` | update checks (and CDN model/plugin catalogs on `downloads.claude.ai`) | `registry.npmjs.org` verified by live run (with personal settings loaded); `downloads.claude.ai` by static analysis |
+
+## What DISABLE_TELEMETRY does not cover
+
+`DISABLE_TELEMETRY=1` stops first-party analytics (`/api/event_logging/v2/batch`), Datadog operational logs (`http-intake.logs.us5.datadoghq.com`), Datadog error tracking (`browser-intake-us5-datadoghq.com`), and feature-flag fetching (`/api/eval/…`, `/api/eval-authed/…`). The following traffic is **not** turned off by `DISABLE_TELEMETRY=1`:
+
+- **OpenTelemetry when [`CLAUDE_CODE_ENABLE_TELEMETRY=1`](https://code.claude.com/docs/en/env-vars) is set** *(verified by live run `safe-otel-bypass` and static analysis; see [data usage](https://code.claude.com/docs/en/data-usage))*. OpenTelemetry is off by default, but if `CLAUDE_CODE_ENABLE_TELEMETRY=1` is set in your environment, Claude Code exports OTLP logs and metrics to the configured collector **even when `DISABLE_TELEMETRY=1` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` is active**. Make sure `CLAUDE_CODE_ENABLE_TELEMETRY` is unset (or set `OTEL_LOGS_EXPORTER=none`, `OTEL_METRICS_EXPORTER=none`, `OTEL_TRACES_EXPORTER=none`).
+- **Bootstrap, fast mode, and directory requests** (`GET api.anthropic.com/api/claude_cli/bootstrap`, `/api/claude_code_penguin_mode`, `/api/directory/server-urls`) *(verified by live runs `dt-zero`, `dnt-one`, `nonessential`)*. Documented [`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`](https://code.claude.com/docs/en/env-vars) removes all three, at the cost of auto-updates, `/bug` and `/feedback`, fast mode, plugin/skill sync, artifacts, `/usage`, and other non-essential features ([data usage](https://code.claude.com/docs/en/data-usage)).
+- **`claude.ai` MCP connectors** (`GET api.anthropic.com/v1/mcp_servers` and `POST mcp-proxy.anthropic.com/v1/mcp/…`) *(verified by live runs `nonessential` and `safe-nomcp`)*. Even `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` leaves these active. They are turned off by documented [`ENABLE_CLAUDEAI_MCP_SERVERS=false`](https://code.claude.com/docs/en/env-vars) *(verified by live run `safe-nomcp`: 0 connector requests, 4 requests total)* or the documented [`disableClaudeAiConnectors: true`](https://code.claude.com/docs/en/settings-reference) setting *(static analysis and docs)* — note that your `claude.ai` connectors will stop working.
+- **`WebFetch` domain preflight** (`GET api.anthropic.com/api/web/domain_info`) *(verified by live run `safe-webfetch` and static analysis)*. Runs before every `WebFetch` call even when `DISABLE_TELEMETRY=1` is set. Documented [`skipWebFetchPreflight: true`](https://code.claude.com/docs/en/settings-reference) disables it, **not recommended** because it turns off the domain safety check.
+- **Model request metadata and attribution header** (`POST api.anthropic.com/v1/messages`) *(attribution header verified by live run `safe-attr0` and static analysis; `metadata` by static analysis)*. These go to Anthropic as part of the model request itself. `metadata` cannot be turned off; the `x-anthropic-billing-header` block is turned off only by [`CLAUDE_CODE_ATTRIBUTION_HEADER=0`](https://code.claude.com/docs/en/env-vars) (not by `DISABLE_TELEMETRY` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`).
+- **Auto-updates and manual feedback commands** *(static analysis; see [environment variables](https://code.claude.com/docs/en/env-vars) and [data usage](https://code.claude.com/docs/en/data-usage))*. Update checks (`downloads.claude.ai`, `registry.npmjs.org`) require `DISABLE_AUTOUPDATER=1` (or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`), and manual `/bug` / `/feedback` commands (`/api/claude_cli_feedback`) require `DISABLE_BUG_COMMAND=1` / `DISABLE_FEEDBACK_COMMAND=1` (or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`).
 
 ## What you give up
 
@@ -167,7 +194,7 @@ Turning telemetry off also turns off feature-flag fetching. Anthropic [documents
   - Source: code reading, not a network capture.
 - **Claude Desktop's own analytics.** Covered by the in-app Analytics toggle. Source: code reading, not a network capture.
 - **The Code tab itself.** We ran the engine that Claude Desktop bundles, with the variables the app sets for personal accounts, but started it ourselves. We did not capture a session started from the app's window.
-- **Error reports from Claude Code.** None was sent in any of our runs, so we could not observe `DISABLE_ERROR_REPORTING` at work. It is in the configuration because Anthropic documents it.
+- **Error reports from Claude Code.** None was sent in any of our runs, so we could not observe `DISABLE_ERROR_REPORTING` firing live. Static analysis of CLI 2.1.347 confirms Sentry SDK is removed, client error tracking targets Datadog (`browser-intake-us5-datadoghq.com/api/v2/logs`), network sending is already blocked by `DISABLE_TELEMETRY=1`, and [`DISABLE_ERROR_REPORTING=1`](https://code.claude.com/docs/en/env-vars) also stops local error logging. It stays in the safe configuration as an explicit documented safeguard ([data usage](https://code.claude.com/docs/en/data-usage)).
 - **claude.ai in a browser, and the mobile apps.**
 - **Server-side logs.** Whatever Anthropic records on its servers when it answers your requests.
 - **Other platforms.** Only Windows 11 was tested.
@@ -181,9 +208,9 @@ Turning telemetry off also turns off feature-flag fetching. Anthropic [documents
 
 | Method | Why it is not in the safe version |
 |---|---|
-| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | Documented, but much broader than telemetry. It also stops auto-updates (security fixes included), plugin and skill sync, artifacts and `/usage`. |
-| `CLAUDE_CODE_DISABLE_FEATURE_FLAGS` | Removes features and leaves telemetry on. |
-| `DO_NOT_TRACK=1` | Documented, with the same effect as `DISABLE_TELEMETRY`. Unlike `DISABLE_TELEMETRY`, the value `0` leaves telemetry on. Use either one; we use `DISABLE_TELEMETRY`. |
+| [`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`](https://code.claude.com/docs/en/env-vars) | Documented ([data usage](https://code.claude.com/docs/en/data-usage)), but much broader than telemetry. It removes `bootstrap`, `claude_code_penguin_mode`, and `directory/server-urls` *(verified by live run `nonessential`)*, and also stops auto-updates (security fixes included), `/bug` and `/feedback`, fast mode, plugin and skill sync, artifacts, and `/usage` *(static analysis and docs)*. It still does **not** disable `claude.ai` connectors or the attribution header *(verified by live run `nonessential`)*. |
+| [`CLAUDE_CODE_DISABLE_FEATURE_FLAGS`](https://code.claude.com/docs/en/env-vars) | Removes feature flags (and flag-gated Datadog logs), while leaving first-party analytics (`/api/event_logging/v2/batch`) running *(verified by live run `ff-only` and static analysis)*. |
+| [`DO_NOT_TRACK=1`](https://code.claude.com/docs/en/env-vars) | Documented, with the same effect as `DISABLE_TELEMETRY=1` *(verified by live run `dnt-one`)*. Unlike `DISABLE_TELEMETRY`, the value `0` leaves telemetry on *(verified by live run `dnt-zero` and static analysis)*. Use either one; we use `DISABLE_TELEMETRY`. |
 | `CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF` | Undocumented. It brings back flag-gated features from the last cached flags, but freezes them, including Anthropic's remote kill switches. |
 | `CI=1` for Claude Desktop | Undocumented. It stops the app's crash reports, but every program started from the app then behaves as if it were running in CI. |
 | Editing `cachedGrowthBookFeatures`, codename flag variables | Forces server-controlled features. Unsupported, and the server can override it. |
@@ -301,6 +328,7 @@ Analytics go to `api.anthropic.com`, the same address as the model requests, so 
   - a `--settings` file;
   - environment variables;
   - the user `settings.json` (`--setting-sources user`).
+- **Packaging in 2.1.347** *(static analysis)*: the npm package `@anthropic-ai/claude-code@2.1.347` no longer ships a JavaScript `cli.js` bundle. It installs a native compiled Bun AOT executable (`bin/claude.exe`, ~315 MB) with no extractable JavaScript or bytecode (`contents=0`, `bytecode=0`) and with `--no-crash-report-upload` compiled into the binary (suppressing `bun.report`). Public analyses and patching tools designed around `cli.js` or unpacked `.bun` JS bundles are therefore outdated for 2.1.347.
 - **Desktop app statements** come from reading the app's shipped JavaScript (`app.asar`, version 19.9903.1), not from a network capture.
 
 ## Revert
@@ -314,7 +342,7 @@ foreach ($name in 'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING', 'CLAUDE_CODE_D
 }
 ```
 
-Setting a variable to `0` or `false` does not turn telemetry back on: Claude Code treats any non-empty value of `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING` as an opt-out. Remove the variables instead.
+Setting a variable to `0` or `false` does **not** turn telemetry back on: Claude Code treats any non-empty value of `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` as set *(verified by live run `dt-zero` for `DISABLE_TELEMETRY=0`, and static analysis for all four)*. By contrast, `DO_NOT_TRACK` and `DISABLE_AUTOUPDATER` activate only on `1`, `true`, `yes`, or `on` *(verified by live run `dnt-zero` for `DO_NOT_TRACK=0`, and static analysis)*. Remove the variables instead of setting them to `0`.
 
 ## Contributing results
 
@@ -330,6 +358,8 @@ Never attach the raw files from `verify/logs`.
 - [wtfwhs/tengu-decoded](https://github.com/wtfwhs/tengu-decoded): Claude Code internals (feature flags and telemetry), with an opt-out matrix derived from the code.
 - [Pyroxin/opinionated-claude-skills](https://github.com/Pyroxin/opinionated-claude-skills): includes `extras/harden-claude-config.sh`, a settings hardening script built on documented switches.
 
+Note that Claude Code 2.1.347 ships as a native Bun AOT binary (`bin/claude.exe`) with no `cli.js` and no extractable JS bundle *(static analysis)*, so earlier public analyses and tools built around `cli.js` or unpacked JS modules are outdated for current builds.
+
 What this repository adds:
 - before/after measurements of current Claude Code on Windows, at the network level;
 - a check that does not depend on the proxy;
@@ -339,6 +369,7 @@ What this repository adds:
 
 - Claude Code: [Data usage](https://code.claude.com/docs/en/data-usage)
 - Claude Code: [Environment variables](https://code.claude.com/docs/en/env-vars), including [features that need feature-flag fetching](https://code.claude.com/docs/en/env-vars#features-that-need-feature-flag-fetching)
+- Claude Code: [Settings reference](https://code.claude.com/docs/en/settings-reference)
 - Claude Code: [Settings](https://code.claude.com/docs/en/settings)
 - Claude Desktop: [Telemetry and egress](https://claude.com/docs/third-party/claude-desktop/telemetry) (third-party deployments)
 - Privacy Center: [Model improvement settings](https://privacy.claude.com/en/articles/12109829-what-are-the-model-improvement-privacy-settings)
