@@ -80,7 +80,7 @@ const t0 = Date.now();
 const finish = async (code, answer, error) => {
   if (watcher && watcher.exitCode === null) await new Promise(r => watcher.on('exit', r));
   await proxy?.close();
-  fs.writeFileSync(file('meta'), JSON.stringify({ label, exit: code, seconds: (Date.now() - t0) / 1000, proxy: !o.noproxy, watch: !!o.watch, error }, null, 1));
+  fs.writeFileSync(file('meta'), JSON.stringify({ label, exit: code, seconds: (Date.now() - t0) / 1000, proxy: !o.noproxy, ...(proxy ? { proxyPort: proxy.port } : {}), watch: !!o.watch, error }, null, 1));
   console.log(`[${label}] exit=${code} ${((Date.now() - t0) / 1000).toFixed(1)}s answer=${JSON.stringify(answer.slice(0, 120))}${error ? ' error=' + JSON.stringify(error) : ''}`);
   process.exit(0);
 };

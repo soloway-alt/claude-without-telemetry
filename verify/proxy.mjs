@@ -142,30 +142,54 @@ export async function startProxy(logFile) {
     try { u = new URL(req.url); } catch { res.writeHead(400); res.end(); return; }
     handle('http', u.hostname, u.port || 80)(Object.assign(req, { url: u.pathname + u.search }), res);
   });
-  server.on('connect', (req, sock) => {
+  server.on('connect', (req, sock, head) => {
     sock.on('error', () => {});
     const i = req.url.lastIndexOf(':');
     const host = req.url.slice(0, i).replace(/^\[|\]$/g, '');
     const port = +req.url.slice(i + 1) || 443;
-    let secure = false;
-    let t;
-    try { t = new tls.TLSSocket(sock, { isServer: true, secureContext: contextFor(host), ALPNProtocols: ['http/1.1'] }); }
-    catch (e) { log({ m: 'TLS', host, handshake: true, err: e.message }); sock.destroy(); return; }
     sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-    t.on('secure', () => { secure = true; });
-    // A failure before the handshake completes means this connection was not inspected.
-    t.on('error', e => log({ m: 'TLS', host, handshake: !secure, err: e.code || e.message }));
-    const inner = http.createServer(handle('https', host, port));
-    inner.on('upgrade', (r, s2, h2) => { // WebSocket: logged, then passed through untouched
-      log({ id: ++nextId, phase: 'start', m: 'UPGRADE', host, path: cleanPath(r.url) });
-      const up = tls.connect({ host, port, servername: host }, () => {
-        let raw = `${r.method} ${r.url} HTTP/1.1\r\n`;
-        for (let k = 0; k < r.rawHeaders.length; k += 2) raw += `${r.rawHeaders[k]}: ${r.rawHeaders[k + 1]}\r\n`;
-        up.write(raw + '\r\n'); if (h2?.length) up.write(h2); s2.pipe(up); up.pipe(s2);
+
+    const route = first => {
+      if (!first?.length) return;
+      sock.unshift(first);
+      // Plain HTTP inside CONNECT (for example OTLP http/json over HTTP_PROXY) should not be wrapped in TLS.
+      const isPlainHttp = /^(?:GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH|TRACE) /.test(first.subarray(0, 10).toString('latin1'));
+      let stream = sock;
+      if (!isPlainHttp) {
+        let secure = false;
+        try { stream = new tls.TLSSocket(sock, { isServer: true, secureContext: contextFor(host), ALPNProtocols: ['http/1.1'] }); }
+        catch (e) { log({ m: 'TLS', host, handshake: true, err: e.message }); sock.destroy(); return; }
+        stream.on('secure', () => { secure = true; });
+        // A failure before the handshake completes means this connection was not inspected.
+        stream.on('error', e => log({ m: 'TLS', host, handshake: !secure, err: e.code || e.message }));
+      }
+      const inner = http.createServer(handle(isPlainHttp ? 'http' : 'https', host, port));
+      inner.on('upgrade', (r, s2, h2) => { // WebSocket: logged, then passed through untouched
+        log({ id: ++nextId, phase: 'start', m: 'UPGRADE', host, path: cleanPath(r.url) });
+        const send = () => {
+          let raw = `${r.method} ${r.url} HTTP/1.1\r\n`;
+          for (let k = 0; k < r.rawHeaders.length; k += 2) raw += `${r.rawHeaders[k]}: ${r.rawHeaders[k + 1]}\r\n`;
+          up.write(raw + '\r\n'); if (h2?.length) up.write(h2); s2.pipe(up); up.pipe(s2);
+        };
+        const up = isPlainHttp ? net.connect({ host, port }, send) : tls.connect({ host, port, servername: host }, send);
+        up.on('error', () => s2.destroy()); s2.on('error', () => up.destroy());
       });
-      up.on('error', () => s2.destroy()); s2.on('error', () => up.destroy());
-    });
-    inner.emit('connection', t);
+      inner.emit('connection', stream);
+    };
+
+    if (head?.length) route(head);
+    else {
+      const onEnd = () => sock.end();
+      const onReadable = () => {
+        const first = sock.read();
+        if (!first?.length) return;
+        sock.off('readable', onReadable);
+        sock.off('end', onEnd);
+        route(first);
+      };
+      sock.on('readable', onReadable);
+      sock.once('end', onEnd);
+    }
   });
 
   await new Promise(r => server.listen(0, '127.0.0.1', r));

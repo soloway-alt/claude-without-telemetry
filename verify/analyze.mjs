@@ -24,9 +24,9 @@ if (!labels.length) { console.error('usage: node verify/analyze.mjs <label> [<la
 const telemetryKind = r => {
   const hp = r.host + r.path;
   if (/\/event_logging\//.test(hp)) return 'analytics';
-  if (/datadoghq\.com$/.test(r.host)) return 'datadog';
-  if (/\/api\/eval\//.test(hp)) return 'feature-flags';
-  if (/sentry\.io$/.test(r.host) || /\/landfill\//.test(hp)) return 'error-reports';
+  if (/^browser-intake-.*datadoghq\.(com|eu)$/.test(r.host) || /sentry\.io$/.test(r.host) || /\/landfill\//.test(hp)) return 'error-reports';
+  if (/datadoghq\.(com|eu)$/.test(r.host)) return 'datadog';
+  if (/\/api\/eval(?:-authed)?\//.test(hp)) return 'feature-flags';
   if (/claude_cli_feedback|shared_session_transcripts/.test(hp)) return 'feedback';
   if (/bun\.report$/.test(r.host)) return 'crash-reports';
   if (/\/claude_code\/metrics/.test(hp)) return 'usage-metrics';
@@ -37,18 +37,21 @@ const telemetryKind = r => {
 // does not know yet.
 const EXPECTED_HOSTS = new Set(['api.anthropic.com', 'mcp-proxy.anthropic.com']);
 const KNOWN_OTHER_HOSTS = new Set(['registry.npmjs.org', 'downloads.claude.ai']);
+const isKnownOther = q => KNOWN_OTHER_HOSTS.has(q.host)
+  || (q.host === 'platform.claude.com' && /^\/(?:v1\/)?oauth\//.test(q.path));
 const mask = p => p.split('?')[0]
   .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ':id')
   .replace(/mcpsrv_[A-Za-z0-9]+/g, ':server');
 
 // Name the addresses of known hosts (used for direct runs without the proxy).
-const KNOWN = ['api.anthropic.com', 'mcp-proxy.anthropic.com', 'claude.ai', 'http-intake.logs.us5.datadoghq.com', 'browser-intake-us5-datadoghq.com'];
+const KNOWN = ['api.anthropic.com', 'mcp-proxy.anthropic.com', 'claude.ai', 'platform.claude.com', 'http-intake.logs.us5.datadoghq.com', 'browser-intake-us5-datadoghq.com'];
 const hostOf = {};
 for (const h of KNOWN) {
   const ips = [...await dns.resolve4(h).catch(() => []), ...await dns.resolve6(h).catch(() => [])];
   for (const ip of ips) hostOf[ip] = hostOf[ip] ? `${hostOf[ip]}, ${h}` : h;
 }
 const addrOf = l => l.replace(/:\d+$/, '');
+const portOf = l => +l.slice(l.lastIndexOf(':') + 1);
 const isLoopback = a => a === '127.0.0.1' || a === '::1';
 
 const readText = f => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
@@ -116,12 +119,13 @@ for (const label of labels) {
   for (const n of notes) problems.push(n);
   const tlsText = Object.entries(tlsFailures).map(([h, n]) => `${h} x${n}`).join(', ');
   if (tlsText) problems.push(`TLS handshake failed, so these connections were not inspected: ${tlsText}`);
+  const isProxyConn = l => isLoopback(addrOf(l)) && (meta?.proxyPort == null || portOf(l) === meta.proxyPort);
   if (watch && !watch.failed) {
-    const bypass = watch.remote.filter(l => !isLoopback(addrOf(l)));
+    const bypass = watch.remote.filter(l => !isProxyConn(l));
     if (bypass.length) problems.push(`connections bypassed the proxy: ${bypass.join(', ')}`);
   }
 
-  const tel = {}, other = {}, otherHosts = new Set();
+  const tel = {}, other = {}, otherHosts = new Set(), unexpectedHosts = new Set();
   let modelCalls = 0, modelOk = 0, firstWithTools = null;
   for (const q of reqs.values()) {
     if (!q.host) continue;
@@ -132,7 +136,10 @@ for (const label of labels) {
       t.events += Object.values(q.summary?.events || {}).reduce((a, b) => a + b, 0);
       continue;
     }
-    if (!EXPECTED_HOSTS.has(q.host)) otherHosts.add(q.host);
+    if (!EXPECTED_HOSTS.has(q.host)) {
+      otherHosts.add(q.host);
+      if (!isKnownOther(q)) unexpectedHosts.add(q.host);
+    }
     const key = `${q.m} ${q.host}${mask(q.path)}${q.status ? ` -> ${q.status}` : q.err ? ` -> ${q.err}` : q.aborted ? ' -> aborted' : ''}`;
     other[key] = (other[key] || 0) + 1;
     if (q.path.startsWith('/v1/messages')) {
@@ -141,7 +148,7 @@ for (const label of labels) {
     }
   }
   if (!modelOk) problems.push(modelCalls ? 'no model request succeeded' : 'no model request was seen');
-  const unexpected = [...otherHosts].filter(h => !KNOWN_OTHER_HOSTS.has(h));
+  const unexpected = [...unexpectedHosts];
   if (unexpected.length) problems.push(`requests to hosts this script does not know: ${unexpected.sort().join(', ')} (check what they are with --list)`);
 
   const telText = Object.entries(tel).map(([k, v]) => `${k}: ${v.requests} req${v.events ? `, ${v.events} events` : ''}, ${v.kb.toFixed(0)} KB`).join(' | ') || 'none';
@@ -151,7 +158,7 @@ for (const label of labels) {
   if (s) console.log(`  model ${s.model}: ${s.tools.length} built-in tools (PowerShell ${s.tools.includes('PowerShell') ? 'yes' : 'no'}, advisor ${s.tools.some(t => /advisor/i.test(t)) ? 'yes' : 'no'}), ${s.mcpTools} MCP tools, system prompt ${s.systemChars} chars`);
   if (debugLines !== null) console.log(`  debug log lines about telemetry: ${debugLines}`);
   if (watch && !watch.failed) {
-    const bypass = watch.remote.filter(l => !isLoopback(addrOf(l)));
+    const bypass = watch.remote.filter(l => !isProxyConn(l));
     console.log(`  connections bypassing the proxy: ${bypass.length ? bypass.join(', ') : 'none'} (${watch.summary})`);
   }
   console.log(`  other hosts: ${otherHosts.size ? [...otherHosts].sort().join(', ') : 'none'}`);
